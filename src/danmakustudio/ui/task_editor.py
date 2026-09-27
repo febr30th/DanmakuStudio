@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -28,6 +29,7 @@ from ..batch import (
     natural_path_key,
 )
 from ..utils.validation import SUPPORTED_OUTPUT_EXTS, SUPPORTED_VIDEO_EXTS
+from ._shared import dialog_start_dir_from_path
 
 
 def _file_filter(label: str, extensions: list[str] | tuple[str, ...]) -> str:
@@ -37,16 +39,18 @@ def _file_filter(label: str, extensions: list[str] | tuple[str, ...]) -> str:
 
 VIDEO_FILTER = _file_filter("视频文件", sorted(SUPPORTED_VIDEO_EXTS))
 SUBTITLE_FILTER = _file_filter("弹幕文件", [".xml", ".lrc"])
-OUTPUT_FILTER = _file_filter("视频文件", sorted(SUPPORTED_OUTPUT_EXTS))
 
 
 class TaskDetailDialog(QDialog):
     """以独立双列表确认视频和弹幕，内部自动确定时间轴模式。"""
 
-    def __init__(self, job: BatchJob, parent: QWidget | None = None):
+    def __init__(
+        self, job: BatchJob, parent: QWidget | None = None, *,
+        output_directory: Path | None = None, start_dir: Path | None = None,
+    ):
         super().__init__(parent)
         self.setObjectName("taskDetailDialog")
-        self.setWindowTitle("确认视频与弹幕")
+        self.setWindowTitle("选择视频与弹幕")
         self.resize(940, 620)
         self.setMinimumSize(760, 540)
 
@@ -59,11 +63,12 @@ class TaskDetailDialog(QDialog):
             if self._video_paths
             else self._subtitle_paths[0].parent
             if self._subtitle_paths
-            else job.output_path.parent
+            else start_dir or job.output_path.parent
         )
+        self._output_directory = output_directory
         self._result_job = job
         self._output_tracks_default = not self._video_paths or (
-            job.output_path == default_output_path_for_videos(tuple(self._video_paths))
+            job.output_path.name == default_output_path_for_videos(tuple(self._video_paths)).name
         )
         self._next_button: QPushButton | None = None
 
@@ -71,7 +76,7 @@ class TaskDetailDialog(QDialog):
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
 
-        title = QLabel("确认视频与弹幕")
+        title = QLabel("选择视频与弹幕")
         title.setObjectName("pageTitle")
         hint = QLabel(
             "左侧管理要合并的视频，右侧管理要加入成品的弹幕。"
@@ -136,12 +141,19 @@ class TaskDetailDialog(QDialog):
         layout.addLayout(lists_layout, 1)
 
         output_row = QGridLayout()
-        output_row.addWidget(QLabel("输出文件"), 0, 0)
-        self.output_edit = QLineEdit(str(job.output_path))
-        self.output_edit.setObjectName("taskOutputEdit")
-        output_row.addWidget(self.output_edit, 0, 1)
+        output_row.addWidget(QLabel("输出文件名"), 0, 0)
+        self.output_name_edit = QLineEdit(job.output_path.name)
+        self.output_name_edit.setObjectName("taskOutputNameEdit")
+        self.output_name_edit.setAccessibleName("输出文件名")
+        self.output_name_edit.setToolTip("包含扩展名，例如：视频-弹幕版.mp4")
+        output_row.addWidget(self.output_name_edit, 0, 1, 1, 2)
+        output_row.addWidget(QLabel("输出文件夹"), 1, 0)
+        self.output_directory_edit = QLineEdit(str(job.output_path.parent))
+        self.output_directory_edit.setObjectName("taskOutputDirectoryEdit")
+        self.output_directory_edit.setAccessibleName("输出文件夹")
+        output_row.addWidget(self.output_directory_edit, 1, 1)
         self.btn_output = QPushButton("浏览…")
-        output_row.addWidget(self.btn_output, 0, 2)
+        output_row.addWidget(self.btn_output, 1, 2)
         layout.addLayout(output_row)
 
         buttons = QDialogButtonBox(
@@ -166,7 +178,8 @@ class TaskDetailDialog(QDialog):
         self.btn_subtitle_up.clicked.connect(lambda: self.move_subtitle(-1))
         self.btn_subtitle_down.clicked.connect(lambda: self.move_subtitle(1))
         self.btn_output.clicked.connect(self.choose_output)
-        self.output_edit.textEdited.connect(self._mark_output_customized)
+        self.output_name_edit.textEdited.connect(self._mark_output_customized)
+        self.output_directory_edit.textEdited.connect(self._mark_directory_customized)
         buttons.accepted.connect(self.accept_task)
         buttons.rejected.connect(self.reject)
 
@@ -184,6 +197,9 @@ class TaskDetailDialog(QDialog):
 
     def _mark_output_customized(self) -> None:
         self._output_tracks_default = False
+
+    def _mark_directory_customized(self) -> None:
+        self._output_directory = Path(self.output_directory_edit.text())
 
     def _refresh(self) -> None:
         selected_video = self.video_list.currentRow()
@@ -213,10 +229,12 @@ class TaskDetailDialog(QDialog):
             )
 
     def _update_default_output(self) -> None:
-        if self._output_tracks_default and self._video_paths:
-            self.output_edit.setText(
-                str(default_output_path_for_videos(tuple(self._video_paths)))
-            )
+        if self._video_paths:
+            if self._output_tracks_default:
+                path = default_output_path_for_videos(tuple(self._video_paths))
+                self.output_name_edit.setText(path.name)
+            if self._output_directory is None:
+                self.output_directory_edit.setText(str(self._video_paths[0].parent))
 
     def add_videos(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -307,15 +325,14 @@ class TaskDetailDialog(QDialog):
         self.subtitle_list.setCurrentRow(target)
 
     def choose_output(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
+        path = QFileDialog.getExistingDirectory(
             self,
-            "选择输出文件",
-            self.output_edit.text().strip() or self._start_dir(),
-            OUTPUT_FILTER,
+            "选择输出文件夹",
+            dialog_start_dir_from_path(self.output_directory_edit.text(), self._start_dir()),
         )
         if path:
-            self._output_tracks_default = False
-            self.output_edit.setText(path)
+            self.output_directory_edit.setText(path)
+            self._mark_directory_customized()
 
     def _segment_subtitles(self) -> tuple[Path | None, ...]:
         """同名优先，再把其余弹幕依次放入尚未占用的视频槽位。"""
@@ -361,9 +378,15 @@ class TaskDetailDialog(QDialog):
         if not self._video_paths or not self._subtitle_paths:
             return
 
-        output_text = self.output_edit.text().strip()
-        if not output_text:
-            QMessageBox.warning(self, "素材尚未确认", "请选择输出文件。")
+        output_name = self.output_name_edit.text().strip()
+        directory_text = self.output_directory_edit.text().strip()
+        if not output_name or output_name in {".", ".."} or any(
+            char in output_name for char in '<>:"/\\|?*'
+        ) or any(ord(char) < 32 for char in output_name) or output_name.endswith("."):
+            QMessageBox.warning(self, "素材尚未确认", "请输入有效的输出文件名（含扩展名），不要包含文件夹路径。")
+            return
+        if not directory_text:
+            QMessageBox.warning(self, "素材尚未确认", "请选择输出文件夹。")
             return
         subtitle_mode = (
             SubtitleMode.FULL
@@ -379,7 +402,7 @@ class TaskDetailDialog(QDialog):
         job = BatchJob(
             video_paths=tuple(self._video_paths),
             subtitle_paths=subtitle_paths,
-            output_path=Path(output_text).expanduser().resolve(),
+            output_path=(Path(os.path.expandvars(directory_text)).expanduser() / output_name).resolve(),
             subtitle_mode=subtitle_mode,
         )
         errors = self._validation_errors(job)

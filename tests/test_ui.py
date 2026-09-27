@@ -30,7 +30,7 @@ def test_main_window_initial_state(qapp):
     assert isinstance(window.force_checkbox, CheckMarkCheckBox)
     assert window.windowTitle() == "DanmakuStudio · 弹幕压制工作台"
     assert not window.windowIcon().isNull()
-    assert window.btn_choose.text() == "选择视频…"
+    assert window.btn_choose.text() == "选择视频与弹幕…"
     assert window.pending_job is None
     assert not window.btn_start.isEnabled()
     assert window.btn_cancel.isHidden()
@@ -43,7 +43,7 @@ def test_choose_button_opens_empty_then_current_materials(qapp, tmp_path, monkey
     captured_jobs = []
 
     class FakeDialog:
-        def __init__(self, job, _parent):
+        def __init__(self, job, _parent, **_kwargs):
             captured_jobs.append(job)
 
         def exec(self):
@@ -102,7 +102,7 @@ def test_task_editor_keeps_missing_subtitle_editable(qapp, tmp_path):
 
     dialog = TaskDetailDialog(job)
 
-    assert dialog.windowTitle() == "确认视频与弹幕"
+    assert dialog.windowTitle() == "选择视频与弹幕"
     assert dialog.video_list.count() == 1
     assert dialog.subtitle_list.count() == 0
     assert not hasattr(dialog, "mode_combo")

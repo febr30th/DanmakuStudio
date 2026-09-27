@@ -35,8 +35,25 @@ else {
 Write-Host "Checking build imports..."
 Invoke-CheckedCommand -FilePath $BuildPython -ArgumentList @(
     "-c",
-    "import PyInstaller, danmakustudio; print('Build import check passed')"
+    "import sys; print('Build interpreter:', sys.executable); print('Base Python:', sys.base_prefix)"
 )
+try {
+    Invoke-CheckedCommand -FilePath $BuildPython -ArgumentList @(
+        "-c",
+        "import PyInstaller, danmakustudio; print('Build import check passed')"
+    )
+}
+catch {
+    throw (
+        "Build imports failed in $BuildVenv. " +
+        "Check the Base Python path printed above. If it points to an incompatible " +
+        "Anaconda/Conda installation, rerun build_exe.ps1 without -SkipInstall and " +
+        "without -Python to auto-select python.org Python, or pass -Python with " +
+        "the full path to a compatible python.org python.exe. " +
+        "The normal build synchronizes the environment with that interpreter. " +
+        "Original error: $_"
+    )
+}
 
 if ($CheckOnly) {
     Write-Host "Build environment is ready: $BuildPython"

@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -26,12 +27,14 @@ from PySide6.QtWidgets import (
 from ..batch import BatchJob
 from ..config.models import EncodeMode
 from ._shared import (
+    OutputLocation,
     config_dialog_start_location,
     format_duration,
     get_app_dir,
     last_config_dir_path,
     last_dir_path,
 )
+from .result_dialog import ResultDialog
 from .task_editor import TaskDetailDialog
 from .theme import CheckMarkCheckBox, refresh_dynamic_style
 from .worker import BatchWorker
@@ -48,6 +51,10 @@ class DanmakuStudioWindow(QWidget):
         self.setMinimumSize(760, 600)
         self.worker: BatchWorker | None = None
         self.pending_job: BatchJob | None = None
+        self.output_location = OutputLocation.load()
+        self._active_output: Path | None = None
+        self._pending_result: tuple[str, str, Path | None] | None = None
+        self._result_dialog: ResultDialog | None = None
         self.last_dir = str(get_app_dir())
         self.last_config_dir = ""
         self._load_last_dir()
@@ -151,7 +158,7 @@ class DanmakuStudioWindow(QWidget):
 
         actions = QHBoxLayout()
         actions.setSpacing(10)
-        self.btn_choose = QPushButton("选择视频…")
+        self.btn_choose = QPushButton("选择视频与弹幕…")
         self.btn_choose.clicked.connect(self.choose_items)
         actions.addWidget(self.btn_choose)
 
@@ -257,8 +264,18 @@ class DanmakuStudioWindow(QWidget):
             QMessageBox.warning(self, "提示", "已有任务正在处理，请稍候。")
             return
 
-        draft_job = self.pending_job or BatchJob.empty(Path(self.last_dir))
-        confirmation = TaskDetailDialog(draft_job, self)
+        directory = self._output_directory()
+        draft_job = self.pending_job or BatchJob.empty(directory)
+        # 编辑已有任务时以其实际输出目录为准，避免恢复旧偏好覆盖本次选择。
+        fixed_directory = (
+            draft_job.output_path.parent
+            if draft_job.video_paths and draft_job.output_path.parent != draft_job.video_path.parent
+            else directory if not draft_job.video_paths and not self.output_location.follow_input
+            else None
+        )
+        confirmation = TaskDetailDialog(
+            draft_job, self, output_directory=fixed_directory, start_dir=Path(self.last_dir)
+        )
         if confirmation.exec() != QDialog.DialogCode.Accepted:
             return
 
@@ -269,6 +286,7 @@ class DanmakuStudioWindow(QWidget):
 
         self.pending_job = confirmation.result_job()
         job = self.pending_job
+        self.output_location.remember(job.output_path.parent, job.video_path.parent)
         self._remember_selection_dir(
             [str(path) for path in job.video_paths],
             self.last_dir,
@@ -287,6 +305,14 @@ class DanmakuStudioWindow(QWidget):
             f"已就绪：{len(job.video_paths)} 个视频，{len(subtitles)} 份弹幕"
         )
         self._set_status("任务就绪", "ready")
+
+    def _output_directory(self) -> Path:
+        if self.pending_job is not None:
+            directory = self.pending_job.output_path.parent
+            if directory.is_dir():
+                return directory
+        input_directory = self.pending_job.video_path.parent if self.pending_job else None
+        return self.output_location.directory(input_directory, Path(self.last_dir))
 
     def _remember_selection_dir(self, selected: list[str], fallback: str) -> None:
         selected_for_last_dir = selected[0] if selected else fallback
@@ -311,6 +337,7 @@ class DanmakuStudioWindow(QWidget):
         self.start_worker(self.pending_job)
 
     def start_worker(self, job: BatchJob) -> None:
+        self._active_output = job.output_path
         config_path = self.config_edit.text().strip() or None
         self.btn_choose.setEnabled(False)
         self.btn_start.setEnabled(False)
@@ -335,7 +362,12 @@ class DanmakuStudioWindow(QWidget):
         self.worker.log.connect(self.append_log)
         self.worker.progress.connect(self.on_worker_progress)
         self.worker.summary.connect(self.on_worker_summary)
+        self.worker.finished.connect(self._on_worker_finished)
+        self.worker.finished.connect(self.worker.deleteLater)
         self.worker.start()
+
+    def _on_worker_finished(self) -> None:
+        self.worker = None
 
     def cancel_running_job(self) -> None:
         worker = self.worker
@@ -384,18 +416,16 @@ class DanmakuStudioWindow(QWidget):
         self.force_checkbox.setEnabled(True)
         self.btn_cancel.setVisible(False)
         self.btn_cancel.setText("取消任务")
-        self.worker = None
+        output = self._active_output or (
+            self.pending_job.output_path if self.pending_job is not None else None
+        )
+        self._active_output = None
 
         if cancelled:
             self.btn_start.setEnabled(self.pending_job is not None)
             self.summary_label.setText("任务已取消，临时文件已清理")
             self._set_status("任务已取消", "idle")
-            QMessageBox.information(
-                self,
-                "任务已取消",
-                "压制已取消，临时文件已清理。",
-                QMessageBox.StandardButton.Ok,
-            )
+            self._queue_result("任务已取消", "压制已取消，临时文件已清理。", None)
             return
 
         self.btn_start.setEnabled(False)
@@ -413,9 +443,33 @@ class DanmakuStudioWindow(QWidget):
             self._set_status(f"完成 · {failed} 个失败", "error")
         else:
             self._set_status("全部完成", "done")
-        QMessageBox.information(
-            self,
-            "处理结果",
-            result_text,
-            QMessageBox.StandardButton.Ok,
+        self._queue_result(
+            "处理结果", result_text,
+            output.parent if output is not None and not failed and (generated or skipped) else None,
         )
+
+    def _queue_result(self, title: str, text: str, directory: Path | None) -> None:
+        self._pending_result = (title, text, directory)
+        self._show_pending_result()
+
+    def _show_pending_result(self) -> None:
+        if self.isMinimized() or not self.isVisible() or self._pending_result is None:
+            return
+        title, text, directory = self._pending_result
+        self._pending_result = None
+        self._result_dialog = ResultDialog(self, title, text, directory)
+        self._result_dialog.finished.connect(self._result_closed)
+        self._result_dialog.open()
+
+    def _result_closed(self) -> None:
+        self._result_dialog = None
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and not self.isMinimized():
+            # 等窗口恢复后的几何信息与布局稳定，再创建结果窗口。
+            QTimer.singleShot(0, self._show_pending_result)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self._show_pending_result)

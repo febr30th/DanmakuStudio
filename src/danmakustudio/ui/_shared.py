@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import sys
+import json
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -20,6 +22,52 @@ def last_dir_path() -> Path:
 
 def last_config_dir_path() -> Path:
     return Path.home() / ".danmakustudio_last_config_dir.txt"
+
+
+def output_location_path() -> Path:
+    return Path.home() / ".danmakustudio_output_location.json"
+
+
+@dataclass
+class OutputLocation:
+    """分别记住实际输出目录与是否跟随第一段视频目录。"""
+
+    last_directory: str = ""
+    follow_input: bool = True
+
+    @classmethod
+    def load(cls) -> OutputLocation:
+        try:
+            data = json.loads(output_location_path().read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("directory"), str):
+                return cls(data["directory"], data.get("follow_input") is not False)
+        except (OSError, ValueError):
+            pass
+        return cls()
+
+    def remember(self, directory: Path, input_directory: Path | None) -> None:
+        self.last_directory = str(directory.resolve())
+        self.follow_input = (
+            input_directory is not None
+            and directory.resolve() == input_directory.resolve()
+        )
+        try:
+            output_location_path().write_text(
+                json.dumps({"directory": self.last_directory,
+                            "follow_input": self.follow_input}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def directory(self, input_directory: Path | None, fallback: Path) -> Path:
+        if self.follow_input and input_directory is not None and input_directory.is_dir():
+            return input_directory
+        if self.last_directory and Path(self.last_directory).is_dir():
+            return Path(self.last_directory)
+        if input_directory is not None and input_directory.is_dir():
+            return input_directory
+        return fallback if fallback.is_dir() else get_app_dir()
 
 
 def source_project_dir() -> Path:
