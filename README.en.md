@@ -124,7 +124,7 @@ Running `danmakustudio` without arguments also opens the graphical interface:
 danmakustudio
 ```
 
-Click **Select videos** to open the material editor directly. Both lists are empty the first time; later openings retain the currently selected videos, danmaku files, and output path. The editor manages videos on the left and danmaku files on the right; each list supports adding, removing, and reordering. Adding another video also discovers and adds its matching danmaku file.
+Click **Select videos and danmaku** to open the material editor directly. Both lists are empty the first time; later openings retain the currently selected videos, danmaku files, and output path. The editor manages videos on the left and danmaku files on the right; each list supports adding, removing, and reordering. Adding another video also discovers and adds its matching danmaku file.
 
 Supported video extensions:
 
@@ -152,9 +152,13 @@ When matching XML and LRC files both exist, the application uses the XML file.
 
 Multiple selected videos are merged directly into one output. The interface does not expose a separate timeline-mode selector. One danmaku file starts at `00:00` on the complete output timeline. Multiple selected danmaku files are automatically organized and all included in the final output; differing list sizes do not block the next step.
 
+Timeline rules: one subtitle file uses the complete output timeline. Multiple subtitle files, up to the number of video segments, use per-segment offsets: matching filenames take priority, then remaining subtitles fill empty segment slots in list order. Unmatched segments have no danmaku. If there are more subtitle files than videos, their original timestamps are combined without cumulative offsets.
+
 Videos and danmaku files may come from different folders. The next step remains disabled only while either list is empty. Before processing, ffprobe verifies segment resolution and audio/video stream parameters; incompatible segments are rejected. Different reported frame rates do not block the task: the first segment's reported frame rate is used to generate the danmaku layer, whose coverage is calculated from the total segment duration. Videos are not resized, frame-rate-normalized, or pre-transcoded. Long VFR videos or large frame-rate differences may still cause slight danmaku timing drift.
 
 During processing, **Cancel task** asks for confirmation, stops FFmpeg, discards the unfinished output, and deletes temporary video and concat-list files. The selected materials remain available for another attempt.
+
+The material editor has separate output filename and folder fields. Confirming the task remembers the folder across restarts: it follows the first video folder when that was the previous choice, otherwise it reuses the chosen fixed folder. Missing folders fall back to an available input or application folder. Successful and skipped results offer **Open output folder**; results completed while minimized are displayed when the main window is restored.
 
 ### Command line
 
@@ -334,3 +338,7 @@ This project is released under GPLv3. See `LICENSE` in the repository root for d
 ## Acknowledgments
 
 This project is based on [cerulean26/DanmakuPro](https://github.com/cerulean26/DanmakuPro). Thanks to the original project for providing the foundation for danmaku video rendering.
+
+## Release verification
+
+See [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for automated checks, candidate verification commands and the manual acceptance checklist (Chinese).

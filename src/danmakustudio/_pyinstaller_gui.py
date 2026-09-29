@@ -5,7 +5,8 @@ from __future__ import annotations
 import sys
 
 
-def smoke_test(report_path: str) -> int:
+def smoke_test(report_path: str, video: str | None = None,
+               subtitle: str | None = None, output: str | None = None) -> int:
     """Exercise frozen imports and native Qt initialization without user interaction."""
     import traceback
     from pathlib import Path
@@ -21,6 +22,12 @@ def smoke_test(report_path: str) -> int:
         window = DanmakuStudioWindow()
         window.create()
         window.ensurePolished()
+        if video is not None:
+            from danmakustudio.core.burner import DanmakuBurner
+
+            if subtitle is None or output is None:
+                raise ValueError("Encoding smoke test requires video, subtitle and output")
+            DanmakuBurner(video, subtitle, output, encode_mode="cpu").run()
         QTimer.singleShot(100, app.quit)
         result = app.exec()
         window.close()
@@ -36,6 +43,8 @@ def smoke_test(report_path: str) -> int:
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--smoke-test":
         raise SystemExit(smoke_test(sys.argv[2]))
+    if len(sys.argv) == 6 and sys.argv[1] == "--encode-smoke-test":
+        raise SystemExit(smoke_test(*sys.argv[2:]))
     from danmakustudio.gui import main
 
     main()

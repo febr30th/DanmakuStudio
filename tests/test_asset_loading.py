@@ -4,17 +4,22 @@
 验证对应的 PNG 图片资源是否存在且可正常加载。
 
 XML 路径可通过 --xml-path 参数或 DANMAKU_XML 环境变量指定，
-文件不存在时自动 skip。
+默认使用自动生成的 XML 和 PNG；显式指定外部素材时执行完整性检查。
 """
-
-from pathlib import Path
 
 import pytest
 from PySide6.QtGui import QImage
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
-EMOJI_DIR = _PROJECT_ROOT / "assets" / "emoji"
-GIFT_DIR = _PROJECT_ROOT / "assets" / "gift"
+EMOJI_DIR = None
+GIFT_DIR = None
+
+
+@pytest.fixture(autouse=True)
+def asset_directories(resource_root, monkeypatch):
+    from danmakustudio.render import assets
+    monkeypatch.setattr(assets, "_RESOURCE_ROOT", resource_root)
+    monkeypatch.setitem(globals(), "EMOJI_DIR", resource_root / "assets" / "emoji")
+    monkeypatch.setitem(globals(), "GIFT_DIR", resource_root / "assets" / "gift")
 
 
 # Emoji图片测试
